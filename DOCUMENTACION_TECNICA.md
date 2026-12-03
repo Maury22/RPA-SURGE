@@ -325,6 +325,33 @@ Ver sección 4 — `electron-updater` chequea `github.com/Maury22/RPA-SURGE/rele
 
 ---
 
+## 10 bis. Módulo Prestaciones / Prótesis (`prestaciones/`)
+
+Carga **solo la factura** (sin vincular medicamentos) de prestadores de prestaciones y proveedores de prótesis. Está **aislado** del flujo de medicamentos: no usa `parsers/` ni `iniciarRobot`, y medicamentos no usa nada de esta carpeta.
+
+| Archivo | Qué hace |
+|---|---|
+| `prestaciones/index.js` | Registra los endpoints `/api/prestaciones/*` (upload, archivos, start) y crea la cola `<datos>/prestaciones_pendientes`. |
+| `prestaciones/robot.js` | Nombre de archivo: `CUIL - NOMBRE (opcional) - FACTURA/REMITO/COMPROBANTE/OP.pdf`, sin período. Flujo Puppeteer: Solicitudes → Borrador → Filtros → CUIL → ícono de factura de la fila del período → Agregar factura → formulario + 4 archivos → Guardar → espera confirmación → próximo afiliado. |
+| `prestaciones/lector.js` | Lectura del PDF en 3 pasadas: `pdftotext` (solo si el PDF es nativo), OCR 300 dpi de hasta 3 páginas, y OCR 400 dpi en grises de la página 1 si faltan datos o no se reconoció el proveedor. Cada campo se toma de la primera pasada que lo tenga. |
+| `prestaciones/parsers/base.js` | Motor común de extracción (CAE, PV-número, fecha de emisión, importe, tipo de comprobante) + fábrica `crearProveedor`. |
+| `prestaciones/parsers/<proveedor>.js` | Un archivo por proveedor con nombre, CUIT fijo (validado con dígito verificador) y patrones para reconocerlo. Puede definir `ajustar(datos, texto)` para reglas propias. |
+| `prestaciones/parsers/index.js` | Despachador: detecta primero por CUIT y después por nombre (las descripciones mencionan marcas de otros proveedores, ej. "MARCA MEDTRONIC" en facturas de In Out). |
+
+**Por qué OCR y no texto:** casi todas estas facturas son escaneos; la única capa de texto del PDF es la firma digital ("Firmado digitalmente por …"). Por eso `pdftotext` solo se usa si su texto contiene un CAE.
+
+**Importe:** se confirma comparando el número con el importe **en letras** ("Son pesos: …"), que el OCR suele leer bien aunque los números salgan rotos. Si no coinciden, se usa el total numérico o las letras según cuál sea consistente, y el Excel lo marca como "Cargado (revisar importe …)".
+
+**Errores:** antes de abrir el formulario (PDF ilegible, solicitud no encontrada) se registra en el Excel y se sigue sin pausa; con el formulario abierto y rechazado por el portal se pausa para corrección manual.
+
+**Salidas:** `Registro_Cargas_Prestaciones.xlsx` (Afiliado, CUIL, Período —el de la solicitud elegida—, Proveedor, N° factura, Importe, N° solicitud, Estado, Fecha) y carpeta `Prestaciones_Procesadas_SSSalud` en el escritorio.
+
+**Facturas del exterior** (Soluciones Auditivas / Tecnosalud, "Commercial Invoice" sin CAE): el parser las marca `noSoportado` y quedan registradas para carga manual.
+
+**Agregar un proveedor:** crear `prestaciones/parsers/<nombre>.js` con `crearProveedor({ nombre, cuit, nombres: [/regex/] })`. El despachador lo levanta solo (lee la carpeta).
+
+---
+
 ## 11. Convenciones y notas para mantenimiento
 
 - **Idioma**: código, comentarios y logs en español (rioplatense). Mantener esa convención al modificar o agregar código.

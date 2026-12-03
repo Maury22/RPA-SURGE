@@ -2,9 +2,14 @@
 // parsers/sanofi.js — Parser específico para Sanofi-Aventis Argentina S.A.
 // ============================================================
 
-const { limpiarImporte, normalizarTexto, textoEnLinea, REGEX_GTIN } = require('./utils');
+const { limpiarImporte, normalizarTexto, textoEnLinea, REGEX_GTIN, parsearAnexo } = require('./utils');
 
 const CUIT_SANOFI = '30501445416';
+
+const MESES = {
+    ENE: '01', JAN: '01', FEB: '02', MAR: '03', ABR: '04', APR: '04', MAY: '05', JUN: '06',
+    JUL: '07', AGO: '08', AUG: '08', SEP: '09', SET: '09', OCT: '10', NOV: '11', DIC: '12', DEC: '12',
+};
 
 function detectar(textoPlano) {
     if (textoPlano.includes(CUIT_SANOFI) || textoPlano.includes('30-50144541-6')) return true;
@@ -31,19 +36,37 @@ function extraerDatos(textoOCR) {
     // Fecha: "8/07/2025" — puede tener día sin cero.
     // IMPORTANTE: el VENCIMIENTO del lote usa puntos (31.01.2027) → se excluye usando
     // solo barra "/" como separador. El fallback busca la primera fecha con barra de año ≥ 2020.
+    // Formato nuevo: "Fecha Factura: 26-FEB-2026" (mes en letras). Ojo: el resumen trae
+    // también "a pagar el 27-ABR-2026" → se prioriza la que sigue a "Fecha Factura".
     let fecha = '';
+    const reFechaMes = /([0-9]{1,2})\s*[\-\/.\s]\s*(ENE|FEB|MAR|ABR|MAY|JUN|JUL|AGO|SEP|SET|OCT|NOV|DIC|JAN|APR|AUG|DEC)[A-Z]*\.?\s*[\-\/.\s]\s*([0-9]{4})/i;
+    const fechaDesdeMes = (m) => `${m[1].padStart(2, '0')}/${MESES[m[2].toUpperCase()]}/${m[3]}`;
     const mFecha1 = plano.match(/Fecha\s*:\s*([0-9]{1,2})\/([0-9]{2})\/([0-9]{4})/i);
+    const mFechaFactura = plano.match(new RegExp('Fecha\\s*(?:de\\s*)?Factura\\s*:?\\s*' + reFechaMes.source, 'i'));
     if (mFecha1) {
         fecha = `${mFecha1[1].padStart(2, '0')}/${mFecha1[2]}/${mFecha1[3]}`;
+    } else if (mFechaFactura) {
+        fecha = fechaDesdeMes(mFechaFactura);
     } else {
         const fechasConBarra = [...plano.matchAll(/(?<![0-9])([0-9]{1,2})\/([0-9]{2})\/([0-9]{4})(?![0-9])/g)];
         const mFecha2 = fechasConBarra.find(m => parseInt(m[3]) >= 2020);
-        if (mFecha2) fecha = `${mFecha2[1].padStart(2, '0')}/${mFecha2[2]}/${mFecha2[3]}`;
+        if (mFecha2) {
+            fecha = `${mFecha2[1].padStart(2, '0')}/${mFecha2[2]}/${mFecha2[3]}`;
+        } else {
+            // Se descartan fechas de pago/vencimiento ("a pagar el 27-ABR-2026", "Vto.: ..."):
+            // si quedan como única fecha, el robot cortaría la lectura en la página 2
+            // sin llegar a la página 1, donde está la "Fecha Factura".
+            const reGlobal = new RegExp(reFechaMes.source, 'gi');
+            const mFecha3 = [...plano.matchAll(reGlobal)].find(m =>
+                !/(pagar|venc|vto)[^0-9]{0,15}$/i.test(plano.slice(Math.max(0, m.index - 25), m.index)));
+            if (mFecha3) fecha = fechaDesdeMes(mFecha3);
+        }
     }
 
     // CAE: exactamente 14 dígitos
     let cae = '';
-    const matchCae = plano.match(/C\.?A\.?E\.?\s*:?\s*N?[°º]?\s*([0-9]{14})(?![0-9])/i);
+    // Admite "CAE: 123..." y "CAE N°: 123..."
+    const matchCae = plano.match(/C\.?A\.?E\.?\s*:?\s*N?[°º]?\s*:?\s*([0-9]{14})(?![0-9])/i);
     if (matchCae) {
         cae = matchCae[1];
     } else {
@@ -87,6 +110,11 @@ function extraerDatosAnexo(textoAnexo, importeFactura) {
         const matchSerie = textoAnexo.match(regexSeriePost);
         if (matchSerie) serie = matchSerie[1];
     }
+
+    // Anexo con formato de tabla estándar (GTIN / Nro de Serie / ... + REMITO con
+    // Fecha Prescripción / Fecha Dispensa), p. ej. GTIN 366... que no empieza con 779/080:
+    // lo resuelve el parser genérico.
+    if (!gtin) return parsearAnexo(textoAnexo, importeFactura);
 
     // Fallback serie: primer token alfanumérico mixto (letras + dígitos)
     if (!serie) {

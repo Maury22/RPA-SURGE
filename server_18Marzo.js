@@ -1095,6 +1095,34 @@ module.exports = function iniciarServidorBackend(rutaSeguraDatos, rutaCodigo, ru
         await browser.close();
     }
 
+    // ============================================================
+    // MÓDULO PRESTACIONES / PRÓTESIS (carpeta prestaciones/, aislado de medicamentos).
+    // Solo recibe herramientas generales; no usa parsers/ ni el flujo de medicamentos.
+    // ============================================================
+    const binPopplerProduccion = path.join(process.resourcesPath || '', 'poppler', 'Library', 'bin');
+    require('./prestaciones')({
+        app,
+        rutaSeguraDatos,
+        rutaEscritorio,
+        sendLog,
+        esperarBotonWeb,
+        binPoppler: fs.existsSync(path.join(binPopplerProduccion, 'pdftoppm.exe'))
+            ? binPopplerProduccion
+            : path.join(rutaCodigo, 'poppler', 'Library', 'bin'),
+        ocrImagen: async (rutaImagen) => (await Tesseract.recognize(rutaImagen, 'spa+eng')).data.text || '',
+        bloqueo: {
+            ocupado: () => robotCorriendo,
+            tomar: () => { robotCorriendo = true; },
+            soltar: () => { robotCorriendo = false; },
+        },
+        notificarFin: () => {
+            sendLog('\n🛑 El proceso del robot ha finalizado.');
+            clients.forEach(c => c.write(`data: ROBOT_FIN\n\n`));
+        },
+        portal: { clickearPorTextoPreciso, completarDropdown, clickGuardarVisible, asegurarMenuPrincipal,
+            recuperarNavegacionTrasError, formatearMes, fechaHoraActual },
+    });
+
     app.listen(port, () => {
         console.log(`🚀 Servidor Interno iniciado en el puerto ${port}`);
     });

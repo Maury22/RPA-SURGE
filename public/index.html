@@ -319,6 +319,17 @@
         }
         .step-row { display: flex; align-items: flex-start; margin-bottom: 0.6rem; }
         .step-row p { margin: 0; color: #cbd5e1; font-size: 0.9rem; line-height: 1.6; }
+
+        /* --- SELECTOR DE MODO (Medicamentos / Prestaciones) --- */
+        .mode-tabs { grid-column: 1 / -1; display: flex; gap: 1rem; justify-content: center; }
+        button.mode-tab {
+            width: auto; flex: 0 1 260px; margin: 0; padding: 0.8rem 1.2rem; font-size: 1rem;
+            background: var(--bg-glass); color: var(--text-muted);
+            border: 1px solid var(--border-glass); box-shadow: none;
+        }
+        button.mode-tab:hover { color: var(--text-main); border-color: var(--primary); }
+        button.mode-tab.active { background: var(--primary); color: #111; box-shadow: 0 0 15px rgba(0, 210, 255, 0.5); }
+        button.mode-tab:disabled { opacity: 0.5; cursor: not-allowed; }
     </style>
 </head>
 <body>
@@ -434,6 +445,19 @@
     </div>
 
     <div class="help-section">
+      <h3>Modo Prestaciones</h3>
+      <p>Elegí la pestaña <strong>Prestaciones</strong> arriba. Tiene su propia cola de archivos, separada de la de medicamentos.</p>
+      <ul>
+        <li>Los archivos van <strong>sin período</strong>: <span class="help-code">CUIL - NOMBRE - FACTURA.pdf</span> (el nombre es opcional: <span class="help-code">CUIL - FACTURA.pdf</span>), y lo mismo con REMITO, COMPROBANTE y OP. El robot busca la solicitud en Borrador por CUIL; si hay varias, toma la del mes de la fecha de la factura.</li>
+        <li>El robot busca al afiliado, entra al período, completa los datos de la factura, adjunta los 4 archivos, guarda y pasa al siguiente. <strong>No vincula medicamentos.</strong></li>
+        <li>Si un PDF no se puede leer o no aparece la solicitud del afiliado, lo anota en el Excel y sigue con el próximo sin frenar.</li>
+        <li>Si el portal rechaza la factura ya completada, el robot se pausa para que la corrijas y la guardes a mano.</li>
+        <li>Resultados en <span class="help-code">Registro_Cargas_Prestaciones.xlsx</span> y PDFs en <span class="help-code">Prestaciones_Procesadas_SSSalud</span> (escritorio).</li>
+        <li>Proveedores reconocidos: Alexander Fleming, Artrotek, Bio Implant, Bio-Lap, Brava Cañitas, C.O.A. Medical, CEMIC, Cirugía Alemana, Corpomédica, Crosmed, Femani, Favaloro, IPMAG, In Out Medical, Medcare, Medical Implants, MED-EL, Medtronic, Mevaterapia, ORL Med, Ortopedia Alemana, ROS Medical, Sanabo, Spine Argentina, Valmi y Vidt. Las facturas del exterior (Soluciones Auditivas / Tecnosalud) se cargan a mano.</li>
+      </ul>
+    </div>
+
+    <div class="help-section">
       <h3>❓ Preguntas frecuentes</h3>
       <ul>
         <li><strong style="color:#f8fafc">¿Qué pasa si el robot no detecta un campo (CUIT, CAE, importe)?</strong><br>
@@ -470,9 +494,15 @@
         <button class="btn-help" onclick="abrirAyuda()">📘​ Instructivo</button>
     </div>
 
+    <!-- Selector de modo: cada modo tiene su propia cola de archivos, su robot y su Excel -->
+    <div class="mode-tabs">
+        <button class="mode-tab" id="tabMedicamentos" onclick="cambiarModo('medicamentos')">Medicación</button>
+        <button class="mode-tab" id="tabPrestaciones" onclick="cambiarModo('prestaciones')">Prestaciones</button>
+    </div>
+
     <!-- Zona de Archivos -->
     <div class="card">
-        <h2>1. Subir Documentos</h2>
+        <h2>1. Subir Documentos <span id="modoTitulo" style="font-size:0.85rem;color:var(--text-muted);"></span></h2>
         <div class="dropzone" id="dropzone">
             <p style="font-size: 1.1rem; font-weight: bold;">📁 ARRASTRAR Y SOLTAR ARCHIVOS</p>
             <p style="font-size: 0.8rem; margin-top: 10px; color: var(--text-muted)">Soporta FACTURAS, OP, REMITOS y COMPROBANTES (PDF)</p>
@@ -501,7 +531,8 @@
     <div class="card">
         <h2>2. Secuencia de Inicio</h2>
         <p style="margin-bottom: 1.5rem; font-size: 0.9rem; color: #cbd5e1;">Asegurate de haber cargado todos los archivos vinculados antes de iniciar la secuencia robótica.</p>
-        <label style="display:flex;align-items:center;gap:10px;margin-bottom:1.2rem;cursor:pointer;font-size:0.9rem;color:#cbd5e1;">
+        <p id="notaPrestaciones" style="display:none;margin:-0.8rem 0 1.2rem;font-size:0.85rem;color:#ffd166;">Modo Prestaciones: el robot carga solo la factura (datos contables + 4 archivos) y pasa al próximo afiliado.</p>
+        <label id="lblEnviarRevision" style="display:flex;align-items:center;gap:10px;margin-bottom:1.2rem;cursor:pointer;font-size:0.9rem;color:#cbd5e1;">
             <span class="switch"><input type="checkbox" id="chkEnviarRevision"><span class="slider"></span></span>
             <span>Enviar solicitudes a revisión</span>
         </label>
@@ -529,6 +560,29 @@
     const fileList = document.getElementById('fileList');
     const fileCount = document.getElementById('fileCount');
 
+    // --- Modo de trabajo: Medicamentos o Prestaciones (cada uno con su cola y su robot) ---
+    let modo = (() => { try { return localStorage.getItem('modoRobot') === 'prestaciones' ? 'prestaciones' : 'medicamentos'; } catch (e) { return 'medicamentos'; } })();
+    let robotEnCurso = false;
+    const api = () => modo === 'prestaciones' ? '/api/prestaciones' : '/api';
+
+    function aplicarModo() {
+        document.getElementById('tabMedicamentos').classList.toggle('active', modo === 'medicamentos');
+        document.getElementById('tabPrestaciones').classList.toggle('active', modo === 'prestaciones');
+        document.getElementById('modoTitulo').innerText = modo === 'prestaciones' ? '· Prestaciones' : '· Medicación';
+        document.getElementById('lblEnviarRevision').style.display = modo === 'prestaciones' ? 'none' : 'flex';
+        document.getElementById('notaPrestaciones').style.display = modo === 'prestaciones' ? 'block' : 'none';
+        document.getElementById('tabMedicamentos').disabled = robotEnCurso;
+        document.getElementById('tabPrestaciones').disabled = robotEnCurso;
+    }
+
+    function cambiarModo(nuevo) {
+        if (robotEnCurso || nuevo === modo) return;
+        modo = nuevo;
+        try { localStorage.setItem('modoRobot', modo); } catch (e) {}
+        aplicarModo();
+        actualizarListaArchivos();
+    }
+
     function toggleFileList() {
         fileListContent.classList.toggle('open');
         fileToggleIcon.innerText = fileListContent.classList.contains('open') ? '▲' : '▼';
@@ -537,7 +591,7 @@
     // Función principal para listar archivos
     async function actualizarListaArchivos() {
         try {
-            const response = await fetch('/api/archivos');
+            const response = await fetch(`${api()}/archivos`);
             const archivos = await response.json();
             
             fileCount.innerText = archivos.length;
@@ -580,7 +634,7 @@
     async function eliminarArchivo(nombreArchivo) {
         if(confirm(`¿Deseas remover "${nombreArchivo}" de la cola de procesamiento?`)) {
             try {
-                const response = await fetch(`/api/archivos/${nombreArchivo}`, { method: 'DELETE' });
+                const response = await fetch(`${api()}/archivos/${encodeURIComponent(nombreArchivo)}`, { method: 'DELETE' });
                 if (response.ok) {
                     actualizarListaArchivos(); // Recarga la lista instantáneamente
                 } else {
@@ -594,7 +648,7 @@
 
     async function eliminarTodos() {
         if (confirm('¿Borrar todos los archivos de la cola?')) {
-            await fetch('/api/archivos', { method: 'DELETE' });
+            await fetch(`${api()}/archivos`, { method: 'DELETE' });
             actualizarListaArchivos();
         }
     }
@@ -626,6 +680,7 @@
     }
 
     window.onload = async () => {
+        aplicarModo();
         actualizarListaArchivos();
         const { version, changes } = await fetch('/api/version').then(r => r.json());
         document.getElementById('appVersion').textContent = `v${version}`;
@@ -663,7 +718,7 @@
             formData.append('archivos', archivos[i]);
         }
         try {
-            await fetch('/api/upload', { method: 'POST', body: formData });
+            await fetch(`${api()}/upload`, { method: 'POST', body: formData });
             uploadStatus.innerText = `¡${archivos.length} archivo(s) transferidos con éxito!`;
             uploadStatus.style.color = "var(--success)";
             
@@ -701,9 +756,11 @@
         const enviarRevision = document.getElementById('chkEnviarRevision').checked;
         document.getElementById('btnStart').style.display = 'none';
         document.getElementById('loader').style.display = 'block';
+        robotEnCurso = true;
+        aplicarModo();
         consoleDiv.innerHTML = '<div class="log-info">> Iniciando secuencia de enlace remoto...</div>';
         try {
-            await fetch('/api/start', {
+            await fetch(`${api()}/start`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ enviarRevision })
@@ -746,6 +803,8 @@
             return;
         }
         if (msg === "ROBOT_FIN") {
+            robotEnCurso = false;
+            aplicarModo();
             document.getElementById('btnStart').style.display = 'block';
             document.getElementById('loader').style.display = 'none';
             document.getElementById('btnContinue').style.display = 'none';
